@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AI Code Review Verifier</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --panel2: #1e222b; --border: #2a2f3a;
+    --text: #e6e8ec; --mut: #9aa3b2; --accent: #6ea8fe;
+    --trust: #2ecc71; --caution: #f1c40f; --reject: #e74c3c; --unverified: #8e9aad;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    line-height: 1.5;
+  }
+  header { padding: 22px 26px; border-bottom: 1px solid var(--border); }
+  header h1 { margin: 0; font-size: 20px; letter-spacing: .3px; }
+  header p { margin: 6px 0 0; color: var(--mut); font-size: 13px; max-width: 720px; }
+  .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px;
+           border: 1px solid var(--border); color: var(--mut); }
+  .wrap { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; padding: 22px 26px; }
+  @media (max-width: 900px) { .wrap { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; min-width: 0; }
+  label { display: block; font-size: 12px; color: var(--mut); margin: 12px 0 6px; text-transform: uppercase; letter-spacing: .5px; }
+  label:first-child { margin-top: 0; }
+  textarea, input {
+    width: 100%; background: var(--panel2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; padding: 10px;
+    font-family: var(--mono); font-size: 13px; resize: vertical;
+  }
+  input { font-family: system-ui; }
+  button {
+    margin-top: 16px; width: 100%; padding: 12px; border: 0; border-radius: 8px;
+    background: var(--accent); color: #08122a; font-weight: 700; font-size: 14px; cursor: pointer;
+  }
+  button:disabled { opacity: .6; cursor: wait; }
+  .verdict { border-radius: 10px; padding: 14px 16px; font-weight: 700; margin-bottom: 14px; border: 1px solid var(--border); }
+  .verdict small { display:block; font-weight: 500; color: var(--mut); margin-top: 4px; }
+  .trust  { background: rgba(46,204,113,.12); border-color: var(--trust); color: #7be2a8; }
+  .caution{ background: rgba(241,196,15,.12); border-color: var(--caution); color: #f4d03f; }
+  .reject { background: rgba(231,76,60,.12); border-color: var(--reject); color: #f1948a; }
+  .unverified { background: rgba(142,154,173,.12); border-color: var(--unverified); color: #b7c0cf; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .stat { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+  .stat h4 { margin: 0 0 6px; font-size: 12px; color: var(--mut); text-transform: uppercase; letter-spacing: .5px; }
+  .stat .n { font-size: 13px; }
+  .ok { color: var(--trust); } .bad { color: var(--reject); }
+  pre { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px;
+        padding: 12px; overflow: auto; font-family: var(--mono); font-size: 12.5px; margin: 8px 0 0;
+        white-space: pre-wrap; overflow-wrap: anywhere; }
+  .diff .add { color: #7be2a8; } .diff .del { color: #f1948a; } .diff .hd { color: var(--accent); }
+  .muted { color: var(--mut); font-size: 13px; }
+  h3 { font-size: 14px; margin: 18px 0 4px; }
+  .hint { font-size: 11px; color: var(--mut); margin-top: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>AI Code Review Verifier <span class="badge" id="mode">checking…</span></h1>
+  <p>The AI suggests a fix — then the app <strong>runs your tests against both the original and the
+  suggested code</strong> and tells you whether the change is actually safe to trust. No blind faith in the model.</p>
+</header>
+
+<div class="wrap">
+  <div class="card">
+    <label>Code to review</label>
+    <textarea id="code" rows="12"></textarea>
+    <label>Tests (pytest asserts — used to verify the fix)</label>
+    <textarea id="tests" rows="7"></textarea>
+    <div class="hint">Tip: reference the function directly, e.g. <code>assert add(2, 3) == 5</code></div>
+    <label>What should the AI focus on?</label>
+    <input id="instruction" value="Find and fix the bug. Keep the function signature the same." />
+    <button id="go">Review &amp; Verify</button>
+    <div class="hint" id="err" style="color:var(--reject)"></div>
+  </div>
+
+  <div class="card" id="out">
+    <p class="muted">Results will appear here. Load the example and hit <em>Review &amp; Verify</em>.</p>
+  </div>
+</div>
+
+<script>
+const EXAMPLE_CODE = `def average(numbers):
+    # BUG: crashes on an empty list (ZeroDivisionError)
+    total = 0
+    for n in numbers:
+        total += n
+    return total / len(numbers)`;
+
+const EXAMPLE_TESTS = `def test_basic():
+    assert average([2, 4, 6]) == 4
+
+def test_empty_list_returns_zero():
+    assert average([]) == 0`;
+
+document.getElementById('code').value = EXAMPLE_CODE;
+document.getElementById('tests').value = EXAMPLE_TESTS;
+
+async function loadMode() {
+  try {
+    const r = await fetch('/health');
+    const j = await r.json();
+    document.getElementById('mode').textContent = j.mode + ' · ' + j.model;
+  } catch (e) { document.getElementById('mode').textContent = 'offline'; }
+}
+loadMode();
+
+function esc(s){return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+
+function renderDiff(diff){
+  if(!diff.trim()) return '<pre class="muted">No change proposed.</pre>';
+  const html = esc(diff).split('\n').map(l=>{
+    if(l.startsWith('+')&&!l.startsWith('+++')) return '<span class="add">'+l+'</span>';
+    if(l.startsWith('-')&&!l.startsWith('---')) return '<span class="del">'+l+'</span>';
+    if(l.startsWith('@@')||l.startsWith('+++')||l.startsWith('---')) return '<span class="hd">'+l+'</span>';
+    return l;
+  }).join('\n');
+  return '<pre class="diff">'+html+'</pre>';
+}
+
+function stat(title, s){
+  if(!s) return '<div class="stat"><h4>'+title+'</h4><div class="n muted">n/a</div></div>';
+  const cls = s.all_passed ? 'ok' : 'bad';
+  return '<div class="stat"><h4>'+title+'</h4><div class="n '+cls+'">'+
+         (s.all_passed?'✔ all passed':'✗ failing')+'</div>'+
+         '<div class="n muted">'+s.passed+' passed · '+s.failed+' failed · '+s.errors+' err'+
+         (s.timed_out?' · timeout':'')+'</div></div>';
+}
+
+document.getElementById('go').addEventListener('click', async () => {
+  const btn = document.getElementById('go');
+  const err = document.getElementById('err');
+  err.textContent = '';
+  btn.disabled = true; btn.textContent = 'Running tests…';
+  try {
+    const r = await fetch('/review', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({
+        code: document.getElementById('code').value,
+        tests: document.getElementById('tests').value,
+        instruction: document.getElementById('instruction').value,
+      })
+    });
+    if(!r.ok) throw new Error('Server error '+r.status);
+    const j = await r.json();
+    const out = document.getElementById('out');
+    out.innerHTML =
+      '<div class="verdict '+j.trust+'">'+esc(j.verdict_label)+
+        '<small>trust level: '+j.trust+' · model: '+esc(j.model)+'</small></div>'+
+      '<div class="grid2">'+stat('Original code', j.original)+stat('AI-suggested code', j.suggested)+'</div>'+
+      '<h3>What the AI changed &amp; why</h3><pre>'+esc(j.explanation)+'</pre>'+
+      '<h3>Diff</h3>'+renderDiff(j.diff)+
+      '<h3>Suggested code</h3><pre>'+esc(j.suggested_code)+'</pre>';
+  } catch(e){
+    err.textContent = e.message;
+  } finally {
+    btn.disabled = false; btn.textContent = 'Review & Verify';
+  }
+});
+</script>
+</body>
+</html>
